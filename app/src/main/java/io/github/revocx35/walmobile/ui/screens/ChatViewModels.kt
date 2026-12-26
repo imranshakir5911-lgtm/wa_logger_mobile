@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.text.Normalizer
 
-enum class ChatFilter(val label: String) { All("All"), Groups("Groups"), Deleted("Has deleted"), Archived("Archived") }
+enum class ChatFilter(val label: String) { All("All"), Groups("Groups"), Status("Status"), Deleted("Has deleted"), Archived("Archived") }
 
 private val MARKS = Regex("\\p{M}+")
 fun normalizeForSearch(s: String): String = Normalizer.normalize(s, Normalizer.Form.NFKD).replace(MARKS, "").lowercase()
@@ -36,13 +36,14 @@ interface ChatListState {
         val list = chats ?: return emptyList()
         val q = normalizeForSearch(query.trim())
         return list.filter { c ->
-            // Like WhatsApp: archived chats only show under "Archived" (the deleted filter shows everything).
+            // Like WhatsApp: archived chats only show under "Archived" (the deleted/status filters show everything).
             when (filter) {
                 ChatFilter.Archived -> if (!c.archived) return@filter false
-                ChatFilter.Deleted -> Unit
+                ChatFilter.Deleted, ChatFilter.Status -> Unit
                 else -> if (c.archived) return@filter false
             }
             if (filter == ChatFilter.Groups && c.kind != ChatKind.Group) return@filter false
+            if (filter == ChatFilter.Status && c.kind != ChatKind.Status && c.id != "status@broadcast") return@filter false
             if (filter == ChatFilter.Deleted && c.deletedCount == 0) return@filter false
             if (q.isNotEmpty() && !normalizeForSearch(c.name).contains(q)) return@filter false
             true
@@ -109,11 +110,14 @@ interface ChatState {
     var searchOpen: Boolean
     var searchQuery: String
     val hits: List<SearchHit>?
+    /** Time Machine: non-null epoch seconds cutoff when viewing a historical chat snapshot. */
+    val timeMachineCutoffSec: Long? get() = null
     val scroll: SharedFlow<ChatScroll>
     fun loadOlder()
     fun loadNewer()
     fun jump(messageId: String)
     fun runSearch()
+    fun setTimeMachineDate(cutoffEpochSec: Long?) {}
     /** Storage control: deletes messages from the log (not from WhatsApp). */
     fun deleteFromLog(ids: List<String>) {}
 }
@@ -140,6 +144,22 @@ class ChatViewModel(private val session: Session, override val chatId: String, f
     override var searchQuery by mutableStateOf("")
     override var hits by mutableStateOf<List<SearchHit>?>(null)
         private set
+    override var timeMachineCutoffSec by mutableStateOf<Long?>(null)
+        private set
+    private var snapshotBackup: List<Message>? = null
+
+    override fun setTimeMachineDate(cutoffEpochSec: Long?) {
+        if (cutoffEpochSec != null) {
+            if (snapshotBackup == null) snapshotBackup = messages
+            timeMachineCutoffSec = cutoffEpochSec
+            messages = (snapshotBackup ?: messages).filter { it.ts <= cutoffEpochSec }
+        } else {
+            timeMachineCutoffSec = null
+            snapshotBackup?.let { messages = it }
+            snapshotBackup = null
+        }
+        _scroll.tryEmit(ChatScroll.Bottom)
+    }
 
     private val _scroll = MutableSharedFlow<ChatScroll>(extraBufferCapacity = 8)
     override val scroll: SharedFlow<ChatScroll> = _scroll
@@ -202,6 +222,7 @@ class ChatViewModel(private val session: Session, override val chatId: String, f
 
     /** After the live stream reconnects: pick up whatever arrived meanwhile. */
     private fun catchUp() {
+        if (timeMachineCutoffSec != null) return
         viewModelScope.launch {
             runCatching { session.api.messages(chatId) }.onSuccess { page ->
                 val known = messages.associateBy { it.id }
@@ -219,6 +240,7 @@ class ChatViewModel(private val session: Session, override val chatId: String, f
     }
 
     private fun fetchAndUpsert(id: String, appended: Boolean) {
+        if (timeMachineCutoffSec != null) return
         viewModelScope.launch {
             runCatching { session.api.message(id) }.onSuccess { m ->
                 val i = messages.indexOfFirst { it.id == m.id }

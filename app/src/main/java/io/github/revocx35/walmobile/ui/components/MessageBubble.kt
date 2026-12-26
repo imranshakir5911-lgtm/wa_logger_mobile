@@ -101,6 +101,92 @@ fun SystemPill(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+private fun buildWordDiff(
+    before: String,
+    after: String,
+    removedColor: Color,
+    addedColor: Color,
+    normalColor: Color,
+): androidx.compose.ui.text.AnnotatedString {
+    val a = before.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val b = after.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val m = a.size
+    val n = b.size
+    val dp = Array(m + 1) { IntArray(n + 1) }
+    for (i in m - 1 downTo 0) {
+        for (j in n - 1 downTo 0) {
+            dp[i][j] = if (a[i] == b[j]) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
+        }
+    }
+    return androidx.compose.ui.text.buildAnnotatedString {
+        var i = 0
+        var j = 0
+        var first = true
+        fun sep() { if (!first) append(' '); first = false }
+        while (i < m && j < n) {
+            when {
+                a[i] == b[j] -> {
+                    sep()
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = normalColor))
+                    append(a[i])
+                    pop()
+                    i++; j++
+                }
+                dp[i + 1][j] >= dp[i][j + 1] -> {
+                    sep()
+                    pushStyle(
+                        androidx.compose.ui.text.SpanStyle(
+                            color = removedColor,
+                            background = removedColor.copy(alpha = 0.14f),
+                            textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                        ),
+                    )
+                    append(a[i])
+                    pop()
+                    i++
+                }
+                else -> {
+                    sep()
+                    pushStyle(
+                        androidx.compose.ui.text.SpanStyle(
+                            color = addedColor,
+                            background = addedColor.copy(alpha = 0.14f),
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    )
+                    append(b[j])
+                    pop()
+                    j++
+                }
+            }
+        }
+        while (i < m) {
+            sep()
+            pushStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    color = removedColor,
+                    background = removedColor.copy(alpha = 0.14f),
+                    textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                ),
+            )
+            append(a[i++])
+            pop()
+        }
+        while (j < n) {
+            sep()
+            pushStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    color = addedColor,
+                    background = addedColor.copy(alpha = 0.14f),
+                    fontWeight = FontWeight.Medium,
+                ),
+            )
+            append(b[j++])
+            pop()
+        }
+    }
+}
+
 @Composable
 private fun EditHistoryDialog(msg: Message, onClose: () -> Unit) {
     val actions = LocalMessageActions.current
@@ -121,6 +207,21 @@ private fun EditHistoryDialog(msg: Message, onClose: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val all = (edits ?: emptyList()).map { "Earlier version · captured ${fmt.dateTime(it.capturedAt)}" to it.body } +
                 listOf(("Current version" + (msg.editedAt?.let { " · edited ${fmt.dateTime(it)}" } ?: "")) to msg.text)
+            if (all.size >= 2) {
+                val prev = all[all.size - 2].second
+                val curr = all[all.size - 1].second
+                if (prev != null && curr != null && prev != curr) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MutedText("Changes (Before → After)", style = WaType.small)
+                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(c.panel2).padding(8.dp)) {
+                            Text(
+                                buildWordDiff(prev, curr, c.danger, Color(0xFF1B8A4B), c.text),
+                                style = WaType.small,
+                            )
+                        }
+                    }
+                }
+            }
             all.forEachIndexed { i, (label, body) ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     MutedText("${i + 1}. $label", style = WaType.small)
